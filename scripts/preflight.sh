@@ -11,6 +11,8 @@ steps=("$@")
 # install.sh runs only link for a Strata configuration (Strata brings its engine and files).
 if [[ "$ENGINE" == strata ]]; then s=(); for x in "${steps[@]}"; do [[ "$x" == link ]] && s+=(link); done; steps=("${s[@]}"); fi
 runs() { local s; for s in "${steps[@]}"; do [[ "$s" == "$1" ]] && return 0; done; return 1; }
+# build compiles only a source with patches (PATCH_DIR); otherwise it unpacks the release's binaries.
+compiles() { runs build && [[ -n "$PATCH_DIR" ]]; }
 
 fails=0 warns=0
 pass() { printf '   \033[1;32mok\033[0m    %s\n' "$*"; }
@@ -52,13 +54,13 @@ case " $MODEL_BACKENDS " in
 esac
 # Strata is the user's install, and its run config the preset `strata launch` wrote (README.md#strata).
 if [[ "$ENGINE" == strata ]]; then
-  why="$(strata_missing)"
-  if [[ -n "$why" ]]; then
-    hard "engine: $why - install it yourself (README.md#strata), or take a configuration without it: qwen38-flash runs Flash on llama.cpp"
+  strata="$(strata_version)"
+  if [[ -z "$strata" ]]; then
+    hard "engine: Strata is not installed - install it yourself (README.md#strata), or take a configuration without it: qwen38-flash runs Flash on llama.cpp"
   elif [[ ! -f "$STRATA_CONFIG" ]]; then
     hard "engine: no Strata run config at $STRATA_CONFIG - run strata launch and pick the preset configs/$CONFIG.env names"
   else
-    pass "engine: Strata $STRATA_VERSION, run config $(basename "$STRATA_CONFIG")"
+    pass "engine: Strata $strata, run config $(basename "$STRATA_CONFIG")"
   fi
 fi
 
@@ -169,15 +171,19 @@ case "$BACKEND" in
     fi
     nv="$(nvcc_version)"
     if [[ -n "$nv" ]] && ! version_ge "$nv" 12.4; then
-      runs build && hard "toolchain: nvcc $nv is older than 12.4 - see docs/setup.md#cuda-from-nvidias-repository"
+      compiles && hard "toolchain: nvcc $nv is older than 12.4 - see docs/setup.md#cuda-from-nvidias-repository"
     elif [[ -z "$nv" ]] && runs deps && has apt-get; then
       # deps would install apt's toolkit; say now, not after the other packages, if it is too old.
       cand="$(apt_cuda_version)"
       if [[ -z "$cand" ]] || ! version_ge "$cand" 12.4; then
         hard "toolchain: apt offers CUDA ${cand:-nothing} here, the build needs >= 12.4 - install cuda-toolkit-12-9 from NVIDIA's repository first, see docs/setup.md#cuda-from-nvidias-repository"
       fi
-    elif [[ -z "$nv" ]] && runs build && ! runs deps; then
+    elif [[ -z "$nv" ]] && compiles && ! runs deps; then
       hard "toolchain: nvcc not found and 'deps' is not in this run - install CUDA >= 12.4 or run ./install.sh deps"
+    fi
+    # The release binaries link the CUDA 12 runtime and cuBLAS rather than bundle them.
+    if runs build && ! compiles && ! runs deps && ! ldconfig -p 2>/dev/null | grep -q 'libcublas\.so\.12'; then
+      hard "toolchain: no CUDA 12 runtime (libcublas.so.12) and 'deps' is not in this run - install CUDA >= 12.4 or run ./install.sh deps"
     fi
     ;;
   vulkan)
@@ -199,14 +205,14 @@ case "$BACKEND" in
       device="$(sed -n 's/^[[:space:]]*deviceName *= *//p' <<<"$summary" | head -1 || true)"
       [[ -n "$device" ]] && pass "GPU: $device" || soft "GPU: vulkaninfo lists no device"
     fi
-    if runs build && ! has glslc && ! runs deps; then
+    if compiles && ! has glslc && ! runs deps; then
       hard "toolchain: glslc not found and 'deps' is not in this run - install the Vulkan SDK or run ./install.sh deps"
     fi
     ;;
 esac
 
 # deps installs these; a run without it has to find them, or build dies after the fetch.
-if runs build && ! runs deps; then
+if compiles && ! runs deps; then
   for t in cmake git; do
     has "$t" || hard "toolchain: $t not found and 'deps' is not in this run - install it or run ./install.sh deps"
   done

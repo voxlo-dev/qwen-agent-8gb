@@ -141,7 +141,7 @@ serve_llama() {
 # its approximations on, as Strata ships them; the bench prepares the same file with them off.
 serve_strata() {
   local out="$LAS_HOME/strata/$CONFIG.json" prepared
-  prepared="$(env STRATA_BIN="$STRATA_BIN" STRATA_VERSION="$STRATA_VERSION" STRATA_CONFIG="$STRATA_CONFIG" \
+  prepared="$(env STRATA_BIN="$STRATA_BIN" STRATA_CONFIG="$STRATA_CONFIG" \
     STRATA_OVERRIDES="$STRATA_OVERRIDES" CTX="$CTX" MODEL_ALIAS="$MODEL_ALIAS" LISTEN_HOST="$LISTEN_HOST" \
     SERVER_HOST="$SERVER_HOST" PORT="$PORT" python3 "$ROOT/scripts/strata_config.py" prepare "$out")" \
     || die "no Strata run config for $CONFIG - see docs/agent.md#strata"

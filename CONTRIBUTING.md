@@ -49,14 +49,16 @@ instead.
 [`AGENTS.md`](AGENTS.md) is the full version of this, and is also what an AI coding agent working
 in this repo should read first.
 
-## Moving a pin
+## Engines and pins
 
-`LLAMA_COMMIT`, `MODEL_REV`, `MODEL_SHA256` and `PI_VERSION` in `config.env` are deliberate. They
-exist because the model needs a fork that mainline llama.cpp has not absorbed, and because the
-context budget was measured against one specific version of pi's compaction code.
+The engines are not pinned: every model runs the latest release of its llama.cpp source, and a
+measurement names the build it ran on ([`docs/setup.md#engines`](docs/setup.md#engines)). A patch in
+`patches/` that the latest release refuses keeps its model on the release it last applied to;
+rebasing it is a welcome PR, with the model's load and speed checked on the new release.
 
-Moving one means re-testing: the model loads, generation speed is unchanged, `patches/` still
-applies (`build` refuses when it does not), and for `PI_VERSION`, that the compaction behaviour in
+`MODEL_REV`, `MODEL_SHA256` and `PI_VERSION` are pinned: the context budget was measured against
+one version of pi's compaction code. Moving one means re-testing: the model loads, generation speed
+is unchanged, and for `PI_VERSION`, that the compaction behaviour in
 [`docs/agent.md#context-budget`](docs/agent.md#context-budget) still holds. Say in the PR which of those
 you checked.
 

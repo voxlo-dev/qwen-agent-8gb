@@ -26,13 +26,12 @@ speed collapses).
 takes VRAM at runtime outside the reserved buffers: with the same 7 386 MiB loaded it died twice at
 ~2.5k tokens of prefill (`CUDA error: device not ready` in the VMM pool), where Unsloth's tree ran
 to 31k. The measurements below ran on the prebuilt Unsloth Studio installs, which needs the Studio
-venv's CUDA 13 runtime on the library path and runs on the CPU alone, silently, without it. Since
-T-038 `build` compiles the same source itself into `llama.cpp-unsloth`: the source commit
-`a3c12db` cannot be fetched from Unsloth's repository, so the pin is the release tarball the
-prebuilt was built from, with its sha256, and the result reports the same build 11160. Statically
-linked against the system's CUDA 12.9 like the other two trees, it needs nothing from Studio,
-but CCCL 3.2 instead of the toolkit's (below, *Filled*). Since T-053 (2026-10-16) the pin is
-b11681-mix, upstream b11681 with Unsloth's PRs, which carries upstream's rewrite of this model
+venv's CUDA 13 runtime on the library path and runs on the CPU alone, silently, without it. `build`
+compiles Unsloth's release source itself, its tarball (the tag points at another commit), with
+`patches/qwen38-flash/` ([Decode at depth](#decode-at-depth)): the latest release the patch applies
+to, today its `PATCH_BASE` b11681-mix-7baeb9a, since b13075-mix refuses it ([setup.md](setup.md#engines)).
+Statically linked against the system's CUDA, it needs nothing from Studio. b11160 needed CCCL 3.2
+instead of the toolkit's (below, *Filled*); b11681-mix (T-053, 2026-10-16), upstream b11681 with Unsloth's PRs, which carries upstream's rewrite of this model
 ([Decode at depth](#decode-at-depth)) and its own radix top-k: no CCCL fetch, the 110k fill flat at
 7 707-7 750 MiB, ~140 MiB above b11160. The tree is also why this model is CUDA
 only: Unsloth's tree was never built or measured on Vulkan, and mainline did not get past 2.5k tokens of prefill.
@@ -187,7 +186,7 @@ follow-ups, 2026-10-01 to 10-14): pooled keys kept per block in the cache, the t
 blocks, the indexer one fused op. That removes the second and third rows of the profile and
 `0002`'s case; Unsloth's own `get_rows` change (unslothai #264) is in the release too. The first row
 stays: the CUDA kernel choice is unchanged upstream, so on a quantized cache a single query still
-runs over every cell. [`patches/unsloth/0001`](../patches/unsloth/) is `0001` ported: `build_qsa_sel`
+runs over every cell. [`patches/qwen38-flash/0001`](../patches/qwen38-flash/) is `0001` ported: `build_qsa_sel`
 keeps the selected cells, clamped into the cache, with a -1e30 bias on its dead slots (padded pools,
 missing tail cells, invisible pools that may repeat a live cell), and `build_attn_qsa` gathers them.
 Tested, not benchmarked (`runs/T-053-unsloth-b11681/`, a desktop open, 0.5 GB from the SSD per

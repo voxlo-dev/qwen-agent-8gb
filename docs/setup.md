@@ -4,9 +4,49 @@ What `install.sh` needs and why its steps look the way they do, per platform, pl
 troubleshooting. Each choice answers a failure seen on an RTX 4060 Ti 8 GB, under WSL2 first and
 native Linux since 2026-09-29.
 
+## Engines
+
+No engine is pinned (the author's call, 2026-12-07): the engines release several times a week, so a
+pin per model was stale within days, and moving one meant a rebuild per model. A model names where
+its llama.cpp comes from, `LLAMA_SOURCE` in its file, and every model of that source shares one
+install of its latest release:
+
+| Source | Repository | Models |
+| --- | --- | --- |
+| `unsloth` (`models/trees/unsloth.env`) | `unslothai/llama.cpp`, `bNNNNN-mix-*` | most: Qwen, Inkling, LFM2.5, gemma-4, gpt-oss, Nemotron, Ornith |
+| `mainline` (`models/trees/mainline.env`) | `ggml-org/llama.cpp`, `bNNNNN` | Flint, Kolibri-1, Qwen3.6 on Vulkan |
+| `prism` (`models/trees/prism.env`) | `PrismML-Eng/llama.cpp`, `prism-bNNNNN-*` | Bonsai |
+
+- **Release binaries where there is no patch.** `build` unpacks the release's own Linux build for
+  the backend, checked against the sha256 GitHub states for it; Unsloth's CUDA bundle is the one
+  its manifest names for the card's SM. They link the CUDA 12 runtime and cuBLAS from the system
+  (`deps` installs the toolkit) and carry native `sm_89`. They are built without
+  `GGML_CUDA_FA_ALL_QUANTS`: no configuration mixes K and V types, and one that does needs a source
+  build (see [Build](#build)).
+- **A source build where a model has patches** (`PATCH_DIR`): Qwen3.8-Flash's decode gather
+  (`patches/qwen38-flash/`), Kolibri-1's architecture (`patches/kolibri1/`), Bonsai's Vulkan loader
+  (`patches/vulkan/`), the V100's Inkling path (`patches/inkling2-volta/`). It builds the release's
+  source - the git tag, or Unsloth's source tarball, whose tag points at another commit than the one
+  the release is built from - with the patches applied. A release the patches refuse keeps the
+  build there is (`build` warns); with none yet, `build` takes `PATCH_BASE`, the release they were
+  written against. Rebasing a patch onto the latest release is what moves such a model on.
+- **One install per source, patch set and backend** under `$LAS_HOME/engines/`
+  (`unsloth-cuda`, `unsloth-qwen38-flash-cuda`, `mainline-kolibri1-vulkan`, ...).
+- **Updating is a step of its own.** `build` keeps what is installed; `UPDATE=1 ./install.sh build`
+  moves the configuration's engine to the latest release, `./install.sh update` every installed one,
+  `FORCE=1` reinstalls the same release. A server keeps running on the build it started with.
+- **Every result names its build.** `build` writes `build/.las-build` (source, tag, backend, patch
+  set); the bench reads it, and Strata's installed version (`strata --version`), into each result
+  (`build`) and into the fit and setup keys, so a result is reused only on the build that measured
+  it and a number in `docs/` names its run, which names its build. Strata is used in whatever
+  version is installed.
+
 ## Build
 
-- **Static** (`BUILD_SHARED_LIBS=OFF`): the binary carries its own ggml/llama code, so it cannot pick up another llama.cpp's shared libraries from the same directory.
+What a [source build](#engines) passes, and why.
+
+- **Static** (`BUILD_SHARED_LIBS=OFF`): the binary carries its own ggml/llama code, so it cannot pick up another llama.cpp's shared libraries from the same directory. The release binaries are shared libraries resolved from their own directory (`$ORIGIN`).
+- **The build number from the tag** (`LLAMA_BUILD_NUMBER`, `HF_UI_VERSION`): a shallow fetch counts one commit, and the build fetches the web UI by that number.
 - **`GGML_CUDA_FA_ALL_QUANTS=ON`**: without it, CUDA flash attention only handles K and V of the *same* type. A mixed cache such as `q8_0`/`q4_0` then falls back to the CPU. Generation speed dropped from 34 to 20 tok/s at 2k context and down to 8 tok/s at 10k, with the GPU at 39 % load.
 - **gcc-13 as CUDA host compiler**: Ubuntu's CUDA 12.4 `nvcc` refuses gcc newer than 13, and newer Ubuntu releases default to gcc 15.
 - **`CMAKE_CUDA_ARCHITECTURES`** comes from `nvidia-smi` (`89` for Ada). Compiling for one architecture is much faster than for the default set.
@@ -17,8 +57,7 @@ native Linux since 2026-09-29.
   the clean checkout, nothing else. There is no architecture to pick; the shaders are compiled by
   `glslc` at build time (`vulkan-shaders-gen`) and the driver specialises them. The Vulkan flash
   attention takes mixed KV types as is, so `FA_ALL_QUANTS` has no counterpart. The patches are
-  applied after `git checkout --force`, so they always meet the pinned tree and `build` refuses
-  when the pin moved without them (`git apply --check`).
+  applied to a clean source, after `git apply --check` of every one ([Engines](#engines)).
 
 ## Toolchain
 
@@ -245,7 +284,7 @@ held to. The ramp is `RAMP` and `RAMP_ALSO` in `config.env`: the recommendation 
 `RAMP` that fits, `RAMP_ALSO` is offered beside it and never recommended, and a configuration of a
 model without `MODEL_SUPPORT=supported` is left out; it still installs when named
 (`CONFIG=bonsai ./install.sh`). A Strata configuration fails here until the user has installed
-`STRATA_VERSION` and run the `strata launch` preset its `STRATA_CONFIG` names; `install.sh` then
+Strata and run the `strata launch` preset its `STRATA_CONFIG` names; `install.sh` then
 runs only `link` for it.
 Before preflight, a first `./install.sh` without `CONFIG` shows the same list as a numbered question;
 without a terminal it takes the recommendation. The answer is recorded in `$LAS_HOME/default.env`
@@ -263,7 +302,7 @@ be gone by the time this one starts. See [VRAM budget](bonsai.md#vram-budget).
 | Symptom | Cause · fix |
 | --- | --- |
 | `invalid ggml type 143` | Stock llama.cpp is running. Start through `las serve`. |
-| Generation slows sharply as context grows, GPU load low | Mixed K/V cache types on a build without `FA_ALL_QUANTS`: `FORCE=1 ./install.sh build` |
+| Generation slows sharply as context grows, GPU load low | Mixed K/V cache types on release binaries, built without `FA_ALL_QUANTS`: give the model a source build ([Engines](#engines)) or use one type for both |
 | `offloaded N/65 layers` with N < 65 | `--fit` is active or VRAM is taken. Check `nvidia-smi` and move the display to the iGPU. |
 | Slower while a browser is visible | The browser renders on the RTX. Switch it to the iGPU in Windows graphics settings. |
 | `sudo: a terminal is required` | Run `./install.sh deps` in a real terminal, not through an agent's shell. |
@@ -285,7 +324,8 @@ be gone by the time this one starts. See [VRAM budget](bonsai.md#vram-budget).
 | `preflight: N problem(s)` | Each line above it says what and how. `SKIP_PREFLIGHT=1 ./install.sh` goes ahead anyway. |
 | `preflight` warns that VRAM is already in use | A desktop or another server is on the card. Use the `-display` configuration, or free it. See [VRAM budget](bonsai.md#vram-budget). |
 | `download failed` from `model` | Run `./install.sh model` again; `curl -C -` resumes from the `.part` file. |
-| `patch does not apply` from `build` | `LLAMA_COMMIT` moved and `patches/$BACKEND/` was not rebased. Rebase it, or check whether the pin already carries the change and delete the patch. |
+| `does not apply to ... keeping` from `build` | The latest release refuses the model's `PATCH_DIR`; the install stays on its release. Rebase the patches, or delete them when upstream carries the change ([Engines](#engines)). |
+| `could not resolve a release` from `build` | GitHub's API is unreachable or rate-limited (60 calls an hour without a token): set `GITHUB_TOKEN`. |
 
 ## Moving an existing data dir
 

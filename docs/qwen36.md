@@ -1,7 +1,7 @@
 # Qwen3.6-35B-A3B
 
-`MODEL=qwen36-35b` (configuration `qwen36-35b`), **supported and the default** since T-044 (2026-10-04), and the model `install.sh` recommends
-from 32 GB of RAM. It is a mixture-of-experts model with 35B parameters, 3B of them active per
+`MODEL=qwen36-35b` (configuration `qwen36-35b`), **supported**, offered at 32 GB beside Qwen4-35B, which `install.sh` recommends there: the stronger
+chat assistant of the two ([README](../README.md#which-model)). It is a mixture-of-experts model with 35B parameters, 3B of them active per
 token. The experts live in system RAM; the card holds attention, the shared expert, the KV cache
 and the MTP head. Measured for speed and KV quality, and in two agent sessions, the second of
 which built the study's game in 9 minutes and tested it end to end in a browser in another 9
@@ -28,8 +28,8 @@ tokens at `q8_0`/`q8_0`, against Bonsai's 34.
 | --- | --- |
 | Model | `unsloth/Qwen3.6-35B-A3B-MTP-GGUF` rev `5bc3e238d916f48a861bac2f8a1990a0e9b7e98d`, `Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf` (the `-display` and `-vulkan` configurations: `UD-Q4_K_M`, 22 663 387 424 bytes, as measured) |
 | sha256 | `0b21525e972670ed59e1812e170b27c26355381f0656ecc4e25617ece7dac58b` |
-| llama.cpp, CUDA | Unsloth's b11681-mix, source `57bf43afe8a9981e33fcfc11a755bcee2b775d2d` from its release tarball, in `$LAS_HOME/llama.cpp-unsloth`, shared with Qwen3.8-Flash ([why](#one-tree-for-both-qwen-models)); measured below on b11160 |
-| llama.cpp, Vulkan | mainline, ggml-org `8212c7802455255460ab8e18fc34754560031b34` (2026-09-24), in `$LAS_HOME/llama.cpp-mainline`; everything below was measured on it |
+| llama.cpp, CUDA | Unsloth's latest release binaries ([setup.md](setup.md#engines), [why Unsloth's](#one-tree-for-both-qwen-models)); measured below on b11160 and b11681-mix |
+| llama.cpp, Vulkan | mainline's latest release binaries; everything below was measured on `8212c78` (2026-09-24) |
 
 The `-MTP-` repo carries the same weights as `unsloth/Qwen3.6-35B-A3B-GGUF` plus one MTP layer
 (`blk.40.nextn.*`), which the fork ignores and mainline drafts with. Not
@@ -272,8 +272,7 @@ and the ~10 % on the RX 570's VM are properties of a VM's vCPUs, not of the mode
 
 ## One tree for both Qwen models
 
-Since T-038 Qwen3.6 runs on Unsloth's tree too, on CUDA: one build for both MoE models, the one
-Unsloth Studio ships, so the studio and llama engines of `las serve` run the same code. Measured against
+Since T-038 Qwen3.6 runs on Unsloth's tree too, on CUDA: the tree Unsloth Studio ships, so the studio and llama engines of `las serve` run the same code. Measured against
 mainline `8212c78` on 2026-10-02, native Linux, the shipped profile (131k, `CPU_MOE` 38, `UB` 2048,
 MTP), three 256-token turns at temperature 0 and one 41.7k-token prompt with 123 tokens after it:
 

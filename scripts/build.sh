@@ -1,25 +1,85 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Builds llama-server from the tree the model file pins (the PrismML fork for Bonsai, mainline or
-# Unsloth's for Qwen) into its own LLAMA_DIR: static, CUDA or Vulkan (BACKEND), with the model
-# file's PATCH_DIR applied. The source is a git commit, or a release tarball checked against
-# LLAMA_TARBALL_SHA256 where the commit cannot be fetched. FORCE=1 rebuilds even when the pinned
-# binary is there.
+# Installs llama-server from the latest release of the model's source (LLAMA_SOURCE: mainline,
+# unsloth, prism; models/trees/) into LLAMA_DIR, one install per source, patch set and backend.
+# Without patches it unpacks the release's own binaries, checked against GitHub's sha256; with the
+# model's PATCH_DIR it builds the release's source with them (CUDA or Vulkan, BACKEND). A release the
+# patches refuse keeps the build there is, or falls back to PATCH_BASE when there is none. An
+# install is kept until UPDATE=1 asks for the latest release; FORCE=1 reinstalls the same one.
+# Writes build/.las-build, the record of what is installed that the bench keys its results by.
+# See docs/setup.md#engines.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-# The stamp names commit, backend and patch set, so a change to any of them triggers a rebuild.
 patches=()
-patch_dir="$ROOT/${PATCH_DIR:-no-patches}"
-[[ -n "$PATCH_DIR" && -d "$patch_dir" ]] && mapfile -t patches < <(ls "$patch_dir"/*.patch 2>/dev/null | sort)
-want="$LLAMA_COMMIT $BACKEND $(cat "${patches[@]}" /dev/null | sha256sum | cut -c1-12)"
-# An unpatched CUDA build keeps the old stamp format, so existing installs do not rebuild for nothing.
-[[ "$BACKEND" == cuda && ${#patches[@]} -eq 0 ]] && want="$LLAMA_COMMIT"
-[[ -n "$LLAMA_TARBALL" ]] && want="$want ${LLAMA_TARBALL_SHA256:0:12}"
-[[ -n "$LLAMA_CMAKE_ARGS" ]] && want="$want $LLAMA_CMAKE_ARGS"
+[[ -n "$PATCH_DIR" ]] && mapfile -t patches < <(ls "$ROOT/$PATCH_DIR"/*.patch 2>/dev/null | sort)
+patch_sum=none
+((${#patches[@]})) && patch_sum="$(cat "${patches[@]}" | sha256sum | cut -c1-12)"
+kind=release
+((${#patches[@]})) && kind=source
 
-stamp="$LLAMA_DIR/build/.bonsai-commit"
-if [[ -z "${FORCE:-}" && -x "$LLAMA_SERVER" && "$(cat "$stamp" 2>/dev/null)" == "$want" ]]; then
-  log "llama-server at ${LLAMA_COMMIT:0:7} ($BACKEND) already built"
+stamp="$LLAMA_DIR/build/.las-build"
+stamp_var() { [[ -f "$stamp" ]] && sed -n "s/^$1=//p" "$stamp" || true; }
+have_tag="$(stamp_var tag)"
+installed=false
+[[ -x "$LLAMA_SERVER" && -n "$have_tag" && "$(stamp_var patches)" == "$patch_sum" ]] && installed=true
+if $installed && [[ -z "${UPDATE:-}${FORCE:-}" ]]; then
+  log "llama-server $LLAMA_SOURCE $have_tag ($BACKEND) installed - UPDATE=1 ./install.sh build for the latest release"
+  exit 0
+fi
+
+sm="${CUDA_ARCH:-}"
+[[ -n "$sm" ]] || sm="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d '.')" || true
+
+log "looking up the latest release of $LLAMA_REPO"
+# $1 prebuilt or source, $2 a tag or the newest; sets tag, url, sha.
+resolve() {
+  local out
+  out="$(CUDA_SM="$sm" LLAMA_REPO="$LLAMA_REPO" LLAMA_TAG_RE="$LLAMA_TAG_RE" BACKEND="$BACKEND" \
+    LLAMA_ASSET_CUDA="$LLAMA_ASSET_CUDA" LLAMA_ASSET_VULKAN="$LLAMA_ASSET_VULKAN" \
+    LLAMA_ASSET_SOURCE="${LLAMA_ASSET_SOURCE:-}" python3 "$ROOT/scripts/engine_release.py" "$@")" \
+    || die "could not resolve a release of $LLAMA_REPO - check the network, or set GITHUB_TOKEN when the API's rate limit is hit"
+  IFS=$'\t' read -r tag url sha <<<"$out"
+}
+resolve "$([[ $kind == release ]] && echo prebuilt || echo source)"
+if $installed && [[ -z "${FORCE:-}" && "$tag" == "$have_tag" ]]; then
+  log "llama-server $LLAMA_SOURCE $tag ($BACKEND) is the latest release"
+  exit 0
+fi
+
+mkdir -p "$LLAMA_DIR/build"
+# What is installed, the bench's record of the engine; config names a configuration update re-runs with.
+write_stamp() {
+  printf 'source=%s\ntag=%s\nkind=%s\nbackend=%s\npatches=%s\nconfig=%s\n' \
+    "$LLAMA_SOURCE" "$1" "$kind" "$BACKEND" "$patch_sum" "$CONFIG" > "$stamp"
+}
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+# The release asset at url, checked against sha and unpacked into $1.
+fetch_tarball() {
+  log "fetching ${url##*/}"
+  curl -fL --retry 3 --progress-bar -o "$tmp/a.tar.gz" "$url" || die "could not download $url"
+  local have; have="$(sha256sum "$tmp/a.tar.gz" | cut -d' ' -f1)"
+  [[ "$have" == "$sha" ]] || die "${url##*/} has sha256 $have, GitHub states $sha - not unpacking it"
+  rm -rf "$1"; mkdir -p "$1"
+  tar xzf "$tmp/a.tar.gz" -C "$1"
+  rm -f "$tmp/a.tar.gz"
+}
+
+if [[ $kind == release ]]; then
+  # The archive is unpacked beside the old binaries and swapped in whole, so an interrupted update
+  # leaves the old install running.
+  fetch_tarball "$tmp/x"
+  bin="$(dirname "$(find "$tmp/x" -name llama-server -type f | head -1)")"
+  [[ -x "$bin/llama-server" ]] || die "${url##*/} holds no llama-server"
+  "$bin/llama-server" --version >/dev/null 2>&1 \
+    || die "the release's llama-server does not start here: $("$bin/llama-server" --version 2>&1 | head -1) - a CUDA build needs the CUDA 12 runtime (./install.sh deps, docs/setup.md#engines)"
+  rm -rf "$LLAMA_DIR/build/bin.old"
+  [[ -d "$LLAMA_DIR/build/bin" ]] && mv "$LLAMA_DIR/build/bin" "$LLAMA_DIR/build/bin.old"
+  mv "$bin" "$LLAMA_DIR/build/bin"
+  rm -rf "$LLAMA_DIR/build/bin.old"
+  write_stamp "$tag"
+  "$LLAMA_SERVER" --version 2>&1 | head -1
   exit 0
 fi
 
@@ -28,50 +88,52 @@ case "$BACKEND" in
   vulkan) has glslc || die "glslc not found - run ./install.sh deps, or install the Vulkan SDK yourself (docs/setup.md#toolchain)" ;;
 esac
 
-mkdir -p "$LLAMA_DIR"
-cd "$LLAMA_DIR"
-if [[ -n "$LLAMA_TARBALL" ]]; then
-  # Unsloth's source commit is not fetchable ("not our ref"), so its release tarball is the source
-  # and its checksum the pin. Everything but build/ is replaced, which keeps the tree as clean as
-  # a forced checkout and the cmake cache and ccache as warm. The marker is written before the
-  # tree is touched, so an unpack cut short (Ctrl+C, a full disk) is redone by the next run.
-  [[ -n "$LLAMA_TARBALL_SHA256" ]] || die "LLAMA_TARBALL is set without LLAMA_TARBALL_SHA256 - a tarball source needs its checksum in the model file"
-  [[ -z "$(ls -A)" || -f .bonsai-tarball ]] \
-    || die "$LLAMA_DIR is not empty and not a tarball tree this script unpacked - point LLAMA_DIR elsewhere or empty it"
-  log "fetching ${LLAMA_TARBALL##*/} (${LLAMA_COMMIT:0:7})"
-  tarball="$(mktemp)"
-  trap 'rm -f "$tarball"' EXIT
-  curl -fsSL --retry 3 -o "$tarball" "$LLAMA_TARBALL" || die "could not download $LLAMA_TARBALL"
-  have_sha="$(sha256sum "$tarball" | cut -d' ' -f1)"
-  [[ "$have_sha" == "$LLAMA_TARBALL_SHA256" ]] \
-    || die "$LLAMA_TARBALL has sha256 $have_sha, the model file pins $LLAMA_TARBALL_SHA256 - not unpacking it"
-  echo "$LLAMA_TARBALL_SHA256" > .bonsai-tarball
-  find . -mindepth 1 -maxdepth 1 ! -name build ! -name .bonsai-tarball -exec rm -rf {} +
-  tar xzf "$tarball" --strip-components=1
-else
-  log "fetching ${LLAMA_REPO#https://github.com/} at ${LLAMA_COMMIT:0:7}"
-  [[ -d .git ]] || { git init -q; git remote add origin "$LLAMA_REPO"; }
-  git fetch -q --depth 1 origin "$LLAMA_COMMIT"
-  git checkout -q --force FETCH_HEAD
+# The clean source of `tag` (resolved: a tarball where url is set, else the git tag) in src, every
+# patch checked; returns 1 when one does not apply.
+src="$LLAMA_DIR/src"
+checkout() {
+  if [[ -n "$url" ]]; then
+    fetch_tarball "$tmp/src"
+    rm -rf "$src"
+    mv "$(find "$tmp/src" -mindepth 1 -maxdepth 1 -type d | head -1)" "$src"
+  else
+    log "fetching $LLAMA_REPO at $tag"
+    mkdir -p "$src"
+    [[ -d "$src/.git" ]] || { git -C "$src" init -q; git -C "$src" remote add origin "https://github.com/$LLAMA_REPO"; }
+    git -C "$src" fetch -q --depth 1 origin "refs/tags/$tag" || die "could not fetch $tag from $LLAMA_REPO"
+    git -C "$src" checkout -q --force FETCH_HEAD
+    git -C "$src" clean -qfdx
+  fi
+  local p
+  for p in "${patches[@]}"; do git -C "$src" apply --check "$p" 2>/dev/null || return 1; done
+}
+if ! checkout; then
+  if $installed; then
+    warn "$PATCH_DIR does not apply to $tag - keeping $have_tag; rebase the patches to move on (docs/setup.md#engines)"
+    exit 0
+  fi
+  [[ -n "$PATCH_BASE" && "$tag" != "$PATCH_BASE" ]] \
+    || die "$PATCH_DIR does not apply to $tag and there is no PATCH_BASE to fall back to - rebase the patches"
+  warn "$PATCH_DIR does not apply to $tag - building $PATCH_BASE, the release it was written against"
+  resolve source "$PATCH_BASE"
+  checkout || die "$PATCH_DIR does not apply to its PATCH_BASE $tag either - rebase the patches"
 fi
-
-# The tree above is clean, so the patches always apply to the pinned tree, never on top
-# of themselves. Moving LLAMA_COMMIT means re-checking that they still apply.
 for p in "${patches[@]}"; do
   log "applying $PATCH_DIR/$(basename "$p")"
-  git apply --check "$p" || die "patch does not apply to ${LLAMA_COMMIT:0:7} - the pin moved without rebasing $PATCH_DIR"
-  git apply "$p"
+  git -C "$src" apply "$p"
 done
 
 launchers=()
 has ccache && launchers=(-DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache)
 
-backend_flags=()
-[[ -n "$LLAMA_CMAKE_ARGS" ]] && read -ra backend_flags <<<"$LLAMA_CMAKE_ARGS"
+# The shallow fetch counts one commit, so the build number comes from the tag: the web UI is fetched by it.
+build_no="$(grep -o 'b[0-9]\+' <<<"$tag" | head -1)"
+export HF_UI_VERSION="$build_no"
+backend_flags=(-DLLAMA_BUILD_NUMBER="${build_no#b}")
+[[ -n "$LLAMA_CMAKE_ARGS" ]] && read -ra extra <<<"$LLAMA_CMAKE_ARGS" && backend_flags+=("${extra[@]}")
 case "$BACKEND" in
   cuda)
-    arch="$CUDA_ARCH"
-    [[ -n "$arch" ]] || arch="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d '.')" || true
+    arch="$sm"
     [[ "$arch" =~ ^[0-9]+$ ]] || arch=native
 
     # nvcc before 12.8 does not know Blackwell (sm_120, RTX 50xx) and fails mid-build
@@ -86,17 +148,17 @@ case "$BACKEND" in
       backend_flags+=(-DCMAKE_CUDA_HOST_COMPILER="$(command -v g++-13)")
     fi
     backend_flags+=(-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="$arch" -DGGML_CUDA_FA_ALL_QUANTS=ON)
-    log "configuring (CUDA arch $arch)"
+    log "configuring $tag (CUDA arch $arch)"
     ;;
   vulkan)
     # The Vulkan flash attention takes mixed KV types as is; the shaders are compiled by glslc
     # at build time (vulkan-shaders-gen), which is where the patches from patches/vulkan land.
     backend_flags+=(-DGGML_VULKAN=ON)
-    log "configuring (Vulkan)"
+    log "configuring $tag (Vulkan)"
     ;;
 esac
 
-cmake -B build -S . \
+cmake -S "$src" -B "$LLAMA_DIR/build" \
   -DCMAKE_BUILD_TYPE=Release \
   "${backend_flags[@]}" \
   -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=ON -DLLAMA_CURL=OFF \
@@ -121,7 +183,7 @@ case "$BACKEND" in
   vulkan) est="the shaders alone are ~4 minutes; the whole build 10-20" ;;
 esac
 log "building llama-server with -j$jobs ($est)"
-nice -n "${NICE:-10}" cmake --build build --target llama-server -j "$jobs"
+nice -n "${NICE:-10}" cmake --build "$LLAMA_DIR/build" --target llama-server -j "$jobs"
 
-echo "$want" > "$stamp"
-"$LLAMA_SERVER" --version 2>&1 | tail -2
+write_stamp "$tag"
+"$LLAMA_SERVER" --version 2>&1 | head -1

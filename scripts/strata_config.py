@@ -4,7 +4,7 @@
 # and STRATA_OVERRIDES put back over it. `exact` also turns off every default of Strata that changes
 # the computation or the answer against llama-server (docs/agent.md#strata); `las serve` leaves
 # them on, as Strata ships them. The setting names are config.env's, read from `cfg` (a dict) or, on
-# the command line, from the environment. Needs the pinned Strata installed (STRATA_BIN).
+# the command line, from the environment. Needs Strata installed (STRATA_BIN), any version.
 import json, os, pathlib, subprocess, sys
 
 # The keys and environment `exact` sets: the bench measures what llama-server would compute.
@@ -29,25 +29,29 @@ def overrides(cfg):
     return over
 
 
-def prepare(cfg, out_path, exact):
-    """Writes the run config for `cfg` to `out_path` and returns it. Refused when the installed
-    Strata is not the pinned one or the run config's window is not CTX."""
+def version(cfg):
+    """The installed Strata's version, which every result measured on it records."""
     try:
         out = subprocess.run([cfg["STRATA_BIN"], "--version"], capture_output=True, text=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError) as e:
-        raise Refused(f"{cfg['STRATA_BIN']} --version failed ({e}) - install Strata {cfg['STRATA_VERSION']}") from e
-    have = out.split()[1] if len(out.split()) > 1 else out.strip()
-    if have != cfg["STRATA_VERSION"]:
-        raise Refused(f"Strata {have} is installed, the pin is {cfg['STRATA_VERSION']} (STRATA_VERSION):"
-                      " move the pin only with a new measurement - see docs/agent.md#strata")
+        raise Refused(f"{cfg['STRATA_BIN']} --version failed ({e}) - install Strata (docs/agent.md#strata)") from e
+    return out.split()[1] if len(out.split()) > 1 else out.strip()
+
+
+def prepare(cfg, out_path, exact):
+    """Writes the run config for `cfg` to `out_path` and returns it. Refused without Strata or when
+    the run config's window is not CTX."""
+    version(cfg)
     src = pathlib.Path(cfg.get("STRATA_CONFIG") or "")
     if not src.is_file():
         raise Refused(f"no Strata run config at STRATA_CONFIG={str(src)!r} - write one with `strata launch`"
                       " (docs/agent.md#strata)")
     run = json.loads(src.read_text())
     args = run.get("args", [])
-    if "--max-context" in args:
-        window = int(args[args.index("--max-context") + 1])
+    # The window flag is --max-context, --max-ctx on the q4_lite engine.
+    flag = next((f for f in ("--max-context", "--max-ctx") if f in args), None)
+    if flag:
+        window = int(args[args.index(flag) + 1])
         if window != int(cfg["CTX"]):
             raise Refused(f"{src} serves a {window}-token window, the configuration's CTX is {cfg['CTX']}:"
                           " set CTX and its budget values in the configuration to match")

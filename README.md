@@ -27,19 +27,30 @@ display on the card (`docs/bench.md`, one repeat each):
 
 | RAM next to the card | Configuration | Engine | tok/s at 512 · 64k | Window | Agent · chat tasks |
 | --- | --- | --- | --- | --- | --- |
-| **any** | [Ternary-Bonsai-2-27B](https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf) PTQ1_0 (`bonsai`), dense, all on the card | llama.cpp (PrismML's fork) | 39 · 27 at 48k | 64k | 13/14 · 31/36 |
-| **16 GB** | [LFM2.5-24B-A2B](https://huggingface.co/LiquidAI/LFM2.5-24B-A2B) UD-Q4_K_XL (`lfm25-24b`) | llama.cpp | 62 · 49 | 131k | 9/14 · 32/36 |
-| **32 GB** | [Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) UD-Q4_K_XL (`qwen36-35b`) | llama.cpp | 51 · 50 | 131k | 12/14 · 35/38 |
+| **any** | [Ternary-Bonsai-2.5-27B](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) PTQ1_0 (`bonsai`), dense, all on the card | llama.cpp (PrismML's fork) | 41 · 34 | 96k | 13/14 · 28/36 |
+| **16 GB** | Inkling 2 Mini, Strata's SQ-10 build (`inkling2-sq10-strata`) | Strata | 33 · 29 | 131k | 14/14 · 33/36 |
+| **32 GB** | [Qwen4-35B-A3B](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) UD-Q4_K_XL (`qwen4-35b`) | llama.cpp | 52 · 42 | 131k | 14/14 · 26/36 |
 | **64 GB** | [Qwen3.8-Flash-Next](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) 125B, ISTA-DASLab's GSQ-RCO IQ3_XXS (`qwen38-flash-gsq-iq3xxs-strata`) | Strata | 42 · 38 | 262k | 13/14 · 33/36 |
 
-**When quality counts more than speed**:
+Runs: `bonsai25-r1`, `inkling2-sq10-r1` and `inkling2-sq10-x2-speed` (at Strata's default reasoning
+effort for Inkling, low), `qwen4-r1`, `tier1-r4`. Qwen4 passes every agent task on 60 % of Qwen3.6's
+tokens, but is the weaker chat assistant.
 
+**Beside them**, offered and never recommended:
+
+- **16 GB, fast:** [LFM2.5-24B-A2B](https://huggingface.co/LiquidAI/LFM2.5-24B-A2B) UD-Q4_K_XL
+  (`lfm25-24b`, llama.cpp, 62 · 49 tok/s, 131k, 9/14 · 32/36), without Strata.
+- **32 GB, quality without Strata:** [Inkling 2 Mini](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)
+  UD-Q4_K_M (`inkling2`, llama.cpp, 20 · 18 tok/s, 96k, 14/14 · 34/36): the best quality measured,
+  at a third of the others' speed (`inkling2-r1`).
+- **32 GB, chat:** [Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) UD-Q4_K_XL
+  (`qwen36-35b`, llama.cpp, 51 · 50 tok/s, 131k, 12/14 · 35/38): the stronger chat assistant next to Qwen4.
 - **64 GB:** Qwen3.8-Flash on UD-IQ4_XS (`qwen38-flash-strata-dflash2`, Strata, 30 · 26 tok/s, 131k,
   14/14 · 35/39). It also runs without Strata, on this repo's llama.cpp (`qwen38-flash`, ~19 tok/s,
   not benched in tier 1).
 
-`./install.sh` reads your RAM, offers these six and recommends the largest step that fits; the
-two Strata configurations need [Strata](#strata) first. A new model or architecture:
+`./install.sh` reads your RAM, offers these nine and recommends the largest step of the table that
+fits; the Strata configurations need [Strata](#strata) first. A new model or architecture:
 [docs/dev.md](docs/dev.md).
 
 ## Install
@@ -91,7 +102,10 @@ Generation and prompt reading in tok/s as the context fills, same machine as abo
 
 | Configuration | tg 512 | tg 32k | tg 64k | pp 8k · 32k · 64k |
 | --- | --- | --- | --- | --- |
+| `inkling2-sq10-strata` | 33.4 | 29.1 | 28.8 | 538 · 507 · 466 |
+| `qwen4-35b` | 52.0 | 46.9 | 41.5 | 765 · 719 · 698 |
 | `lfm25-24b` | 62.0 | 54.8 | 49.0 | 1118 · 1150 · 985 |
+| `inkling2` | 19.9 | 18.7 | 17.7 | 130 · 117 · 98 |
 | `qwen36-35b` | 50.8 | 56.2 | 49.8 | 938 · 899 · 796 |
 | `qwen38-flash-gsq-iq3xxs-strata` | 42.2 | 37.0 | 38.3 | 811 · 999 · 975 |
 | `qwen38-flash-strata-dflash2` | 29.5 | 26.6 | 25.7 | 574 · 716 · 689 |
@@ -103,14 +117,15 @@ from: [docs/performance.md](docs/performance.md) and the pages per model.
 
 ## Strata
 
-[Strata](https://github.com/Niko1221/Strata) is an engine written for Qwen3.8-Flash, and the only
-one that runs ISTA-DASLab's GSQ quants as meant. It is not installed by this repo: install Strata
-`0.2.10` (`STRATA_VERSION`) yourself, then run `strata launch` once and pick the preset the
-configuration names (`IQ3_XXS 256K` or `UD-IQ4_XS 128K Flash2`); its GGUF and engine are Strata's
-own. Preflight says what is missing. `las serve` then runs the preset with this repo's window,
+[Strata](https://github.com/Niko1221/Strata) is an engine written for MoE models on small cards:
+the only one that runs ISTA-DASLab's GSQ quants of Qwen3.8-Flash as meant, and Inkling 2 Mini in its
+own SQ-10 build in 10 GB of RAM where llama.cpp needs 14. It is not installed by this repo: install
+Strata yourself (any recent version), then run `strata launch` once and pick the preset the
+configuration names (`inkling-sq10-131k-x2`, `IQ3_XXS 256K` or `UD-IQ4_XS 128K Flash2`); its model
+files and engine are Strata's own. Preflight says what is missing. `las serve` then runs the preset with this repo's window,
 alias and port, with the approximations Strata ships with on
-([docs/agent.md#strata](docs/agent.md#strata)). Without Strata, `qwen38-flash` runs the same
-model on llama.cpp.
+([docs/agent.md#strata](docs/agent.md#strata)). Without Strata, `inkling2` and `qwen38-flash` run the
+same models on llama.cpp.
 
 ## Configure
 
@@ -161,7 +176,7 @@ bench's pi image and what `deps` installs per distro: [docs/setup.md](docs/setup
 | Step | Does |
 | --- | --- |
 | `deps` | the apt toolchain: CUDA or Vulkan, cmake, gcc (asks for sudo) |
-| `build` | the model's llama.cpp tree at its pinned version (`FORCE=1` rebuilds) |
+| `build` | the latest release of the model's llama.cpp: its own binaries, or built from source where the model needs a patch; kept until `./install.sh update` |
 | `model` | the GGUF, from the Hugging Face cache or downloaded, checksummed |
 | `link` | `las` into `~/.local/bin` |
 

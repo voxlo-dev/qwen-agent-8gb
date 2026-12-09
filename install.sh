@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Runs the install steps in order, or only the ones named: deps build model link
+# Runs the install steps in order, or only the ones named: deps build model link, and update,
+# never by default: every llama-server installed under $LAS_HOME/engines moved to its source's
+# latest release (docs/setup.md#engines).
 # Without CONFIG, asks once which configuration of the ramp to install, from the RAM next to the
 # card, and writes the answer to $LAS_HOME/default.env, which config.env reads; not on a terminal
 # it takes the recommendation. scripts/preflight.sh runs next and stops before any step spends
@@ -9,6 +11,15 @@
 had_config="${CONFIG:-}"
 source "$(dirname "${BASH_SOURCE[0]}")/scripts/lib.sh"
 
+# Each install's record names the configuration and backend it was built for; build runs again with them.
+update() {
+  local st
+  for st in "$LAS_HOME"/engines/*/build/.las-build; do
+    [[ -f "$st" ]] || continue
+    CONFIG="$(sed -n 's/^config=//p' "$st")" BACKEND="$(sed -n 's/^backend=//p' "$st")" UPDATE=1 \
+      bash "$ROOT/scripts/build.sh"
+  done
+}
 link() {
   mkdir -p "$HOME/.local/bin"
   local b
@@ -43,7 +54,7 @@ choose_config() {
 steps=("$@")
 ((${#steps[@]})) || steps=(deps build model link)
 for s in "${steps[@]}"; do
-  case "$s" in deps|build|model|link) ;; *) die "unknown step '$s' (deps build model link)" ;; esac
+  case "$s" in deps|build|model|link|update) ;; *) die "unknown step '$s' (deps build model link update)" ;; esac
 done
 
 # What `las` runs without CONFIG is recorded once, after preflight passed, so a configuration this
@@ -89,18 +100,21 @@ record_config
 
 for s in "${steps[@]}"; do
   current="$s"
-  if [[ "$ENGINE" == strata && "$s" != link ]]; then
+  if [[ "$ENGINE" == strata && "$s" != link && "$s" != update ]]; then
     log "step $s: skipped, Strata brings its own engine and files"; continue
   fi
   case "$s" in
     deps)  log "step deps: apt toolchain for $BACKEND (asks for sudo)" ;;
-    build) log "step build: compiling llama-server, typically 10-30 minutes" ;;
+    build) if [[ -n "$PATCH_DIR" ]]; then log "step build: compiling llama-server with $PATCH_DIR, typically 10-30 minutes"
+           else log "step build: llama-server from $LLAMA_SOURCE's release binaries"; fi ;;
+    update) log "step update: every installed llama-server to its latest release" ;;
     model) log "step model: ~$((MODEL_DISK_MB / 1024)).$((MODEL_DISK_MB % 1024 * 10 / 1024)) GB, from the Hugging Face cache if it is there" ;;
     link)  log "step link" ;;
   esac
   case "$s" in
     deps|build|model) bash "$ROOT/scripts/$s.sh" ;;
     link) link ;;
+    update) update ;;
   esac
 done
 current=""

@@ -1,15 +1,16 @@
-# Bonsai: Ternary-Bonsai-2-27B
-
-**Unsupported until benched:** it runs and benches like any model, but `install.sh` does not offer it and preflight does not recommend it (`MODEL_SUPPORT=unsupported`).
+# Bonsai: Ternary-Bonsai-2.5-27B
 
 `MODEL=bonsai`: a dense 27B in Prism's ternary `PTQ1_0`, every layer on the card, served by
-PrismML's llama.cpp fork. The default until T-044 (2026-10-04); now the model for a machine without
+PrismML's llama.cpp fork. Ternary-Bonsai-2.5 (2026-11-30) replaced Bonsai 2 on the same base
+(Qwen3.8-27B) and format, trained further for tool use and agentic coding. The default until T-044 (2026-10-04); now the model for a machine without
 RAM to spare, for simple tasks, since its agent sessions on a whole project fell behind Qwen3.6's
 ([agent-sessions.md](agent-sessions.md)). This file holds what is particular to it: the format, the VRAM
 budget, the KV cache, the template's reasoning, sampling, and the Vulkan path. The pi budget
 measured on it is in [agent.md](agent.md#context-budget), its windows in
 [context-window.md](context-window.md#bonsai-windows-on-8-gb), its speed ceiling in
 [performance.md](performance.md), its agent sessions in [agent-sessions.md](agent-sessions.md).
+
+Benched in `bonsai25-r1`: the agent tasks Bonsai 2 passed, with a third of its output (`docs/bench.md`).
 
 ## Model format
 
@@ -19,22 +20,49 @@ The GGUF stores its weights as `PTQ1_0` (ggml type 143), a Prism-specific ternar
 tensor 'output.weight' has invalid ggml type 143. should be in [0, 67)
 ```
 
-Only the [PrismML fork](https://github.com/PrismML-Eng/llama.cpp) (branch `prism`) has the kernels. `config.env` pins the tested commit. Mainline support is tracked in [ggml-org/llama.cpp#29058](https://github.com/ggml-org/llama.cpp/issues/29058).
+Only the [PrismML fork](https://github.com/PrismML-Eng/llama.cpp) (branch `prism`) has the kernels. `models/bonsai.env` runs its latest release (`LLAMA_SOURCE=prism`, [setup.md](setup.md#engines)), the fork's own CUDA binaries; everything below was measured on `prism-b12128` (`d7b2896`), the release the model card's MTP presets name. Mainline support is tracked in [ggml-org/llama.cpp#29058](https://github.com/ggml-org/llama.cpp/issues/29058).
+
+The pinned file is `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`, the base weights plus one MTP draft layer ([below](#mtp-drafting)). Without `--spec-type draft-mtp` the fork leaves that layer off the card: the plain GGUF fits exactly as much (same free VRAM at 56k and 64k).
 
 Architecture (`qwen35`): 64 blocks, every 4th is full attention (16 layers, 4 KV heads × 256 dims), and the rest are Gated DeltaNet with fixed-size recurrent state. Native context is 262,144 tokens.
 
 ## VRAM budget
 
+Pin `prism-b12128`, Bonsai 2.5, headless, measured 2026-11-30 at 8k (`-lv 4`) and by `run.py fit`:
+
 | Item | MiB |
 | --- | --- |
-| Model weights on GPU | 5,395 |
-| Compute buffer | ~250 |
-| KV cache, per 1k tokens, `q8_0`/`q8_0` | 34 |
+| Model weights on GPU | 5,440 (5,668 with the MTP layer drafting) |
+| Recurrent state | 150 (449 drafting: `n_rs_seq` 2) |
+| Compute buffer | 160 at 8k, 413 at 64k (332 at ubatch 256) |
 | KV cache, per 1k tokens, `q8_0`/`q4_0` | 26 |
+| KV cache, per 1k tokens, `q4_0`/`q4_0` | 18 |
 
-At 48k context with `q8_0`/`q4_0` the process holds ~7.3 GB of 8 GB. **64k is the default**: measured at 7 755 MiB of 8 188, 39.6 tok/s at short context and no layer on the CPU. Of the ~430 MiB left, the driver keeps ~380: the bench's fill (`bonsai-r1`, 2026-11-07, 47 616 tokens) leaves 30 MiB free, which is why the GPU must drive no display and why `configs/bonsai.env` sets the bench margin to 25. Filled with one 60 000-token prompt (T-017, 2026-10-14, fork `e8fd209`, headless): read at 677 tok/s, 24.5 tok/s after it, VRAM peaking at 7 779 MiB, no growth. The previous pin `1a07bfa` did 36.7, 396 and 23.2 in the same run ([below](#the-cuda-side-of-e8fd209)).
+**96k at `q4_0`/`q4_0` is the default**: the bench's fill to 79 872 tokens leaves 82 MiB free, the
+driver's ~380 MiB reserve not counted, and VRAM is flat over depth (7 749 MiB from the first token to
+the last, `opt-bonsai25-speed2`), which is why `configs/bonsai.env` sets the bench margin to 25 and
+the GPU must drive no display. 80k leaves 376 MiB, 64k 551. The same run decodes 40.6 tok/s short,
+37.0 at 32k, 34.1 at 64k and 32.9 at 80k, prefill 919 tok/s at 8k and 488 at 80k; a 64k window
+gives the same numbers at the same depths. Bonsai 2 on `e8fd209` did 39.6 short and 24.5 after a
+60k prompt (T-017).
 
-**More than 64k only through the cache type**: 96k fit at `q4_0`/`q4_0` (18 MiB per 1k) and read that depth cleanly on the pins before `e8fd209`, and nothing larger stays on the card. On `e8fd209` K at `q4_0` crashes at the first decode after a long fill (illegal memory access in `fwht_quantize_row_q8_1_cuda`, at 64k and 80k, 2026-11-07, T-090), so the window is 64k at `q8_0`/`q4_0`. Under WSL2 a window that is too large does not fail to load. It spills into shared memory once the cache fills, and the VRAM reading does not show it. The measurements, and how to test a window at depth, are in [context-window.md](context-window.md). Qwen3.6, `MODEL=qwen36-35b`, has its own budget with the experts in RAM: [qwen36.md](qwen36.md).
+**K at `q8_0` holds 56k at most** on this pin (91 MiB free at a 42k fill): 60k fails instantiating
+a CUDA graph, 64k allocating the compute buffer, with either GGUF and at ubatch 256. The compute
+buffer is what grew against Bonsai 2's pin, where 64k fit at `q8_0`/`q4_0` with 30 MiB to spare.
+K at `q4_0`, which crashed `e8fd209` at the first decode after a long fill (T-090), decodes after
+fills to 47k and 80k here. Its quality against f16 was measured on Bonsai 2 only
+([context-window.md](context-window.md#kv-cache-quality)). Under WSL2 a window that is too large does not fail to load. It spills into shared memory once the cache fills, and the VRAM reading does not show it. The measurements, and how to test a window at depth, are in [context-window.md](context-window.md). Qwen3.6, `MODEL=qwen36-35b`, has its own budget with the experts in RAM: [qwen36.md](qwen36.md).
+
+## MTP drafting
+
+The `-mtp` GGUF carries one draft layer, `--spec-type draft-mtp`. In the speed test (greedy, which
+accepts more drafts than the shipped sampling, `opt-bonsai25-speed`) draft length 3 decodes 91.7
+tok/s short and 83.5 at 30k, 2.3x the undrafted run. It costs ~0.7 GB: the layer's weights, the
+recurrent state kept twice, and a draft context with its own cache and compute buffer. The largest
+window that loads with it is 40k at `q4_0`/`q4_0` with the draft cache at `q8_0` (107 MiB free);
+40k at `q8_0`/`q4_0` and 48k do not. The default keeps the window, with a budget of 8192 instead of
+the 4096 a 40k window allows. The card's numbers: 1.5-1.9x on NVIDIA, prefill 9-23 % slower, and
+its advice to drop drafting for long prompts with short answers.
 
 **Display on the iGPU.** When the RTX also drives the Windows desktop, the desktop takes 0.5 to 1.2 GB and competes for GPU time. With the monitor on the mainboard (iGPU enabled in BIOS, browsers set to "Power saving" under Windows *Settings → System → Display → Graphics*), generation went from 21 to 34 tok/s in the same browser-based session.
 
@@ -42,7 +70,7 @@ At 48k context with `q8_0`/`q4_0` the process holds ~7.3 GB of 8 GB. **64k is th
 
 ## KV cache
 
-K at `q8_0` and V at `q4_0`, measured against an `f16` cache: 99.66 % same top token at 16k (99.83 % for `q8_0`/`q8_0`), and identical to `f16` on 510 of 512 tokens at 92k. There is no quality case against it, and `q8_0`/`q8_0` is not faster either (+2.7 % at 43k, for 12k less window). It saves ~25 % of the cache compared with `q8_0`/`q8_0`. Qwen3.6's cache is 3-33x more sensitive than Bonsai's and stays at `q8_0`/`q8_0`. Both are in [context-window.md](context-window.md#kv-cache-quality). llama.cpp has no `q6` cache type; `q5_0` is several times slower on the fork (PrismML-Eng/llama.cpp#191). The options are `f16`, `bf16`, `q8_0`, `q5_1`, `q5_0`, `q4_1`, `q4_0` and `iq4_nl`. A quantized V cache requires flash attention (`-fa on`).
+`q4_0`/`q4_0` on Bonsai 2.5, for the window ([above](#vram-budget)); its divergence from `f16` on 2.5 is unmeasured. On Bonsai 2, K at `q8_0` and V at `q4_0`, measured against an `f16` cache: 99.66 % same top token at 16k (99.83 % for `q8_0`/`q8_0`), and identical to `f16` on 510 of 512 tokens at 92k. There is no quality case against it, and `q8_0`/`q8_0` is not faster either (+2.7 % at 43k, for 12k less window). It saves ~25 % of the cache compared with `q8_0`/`q8_0`. Qwen3.6's cache is 3-33x more sensitive than Bonsai's and stays at `q8_0`/`q8_0`. Both are in [context-window.md](context-window.md#kv-cache-quality). llama.cpp has no `q6` cache type; `q5_0` is several times slower on the fork (PrismML-Eng/llama.cpp#191). The options are `f16`, `bf16`, `q8_0`, `q5_1`, `q5_0`, `q4_1`, `q4_0` and `iq4_nl`. A quantized V cache requires flash attention (`-fa on`).
 
 ## Reasoning
 
@@ -141,6 +169,8 @@ buttons) but not its small print: the 10-pixel player names came back as `CyberF
 for text on screen, the DOM.
 
 ## Other GPU backends
+
+Everything below was measured on Bonsai 2 and the pin `e8fd209`. `patches/vulkan/` does not apply to `prism-b12128` or later (`mul_mm_funcs.glsl`), and the model file names no `PATCH_BASE` (an older fork does not run Bonsai 2.5), so `BACKEND=vulkan ./install.sh build` refuses until it is rebased or found absorbed upstream.
 
 CUDA is a choice here, not a constraint of the model: the fork carries `PTQ1_0` kernels for
 Vulkan, ROCm/HIP, Metal and the CPU. The Vulkan path was built and measured on an AMD RX 570

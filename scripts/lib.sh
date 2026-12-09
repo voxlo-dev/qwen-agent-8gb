@@ -67,22 +67,17 @@ recommended_config() {
   done
   echo "$rec"
 }
-# Strata is the user's install (README.md#strata): empty when STRATA_VERSION is there, else why not.
-strata_missing() {
-  local v; v="$("$STRATA_BIN" --version 2>/dev/null | grep -o '[0-9][0-9.]*' | head -1 || true)"
-  if [[ -z "$v" ]]; then echo "Strata is not installed"
-  elif [[ "$v" != "$STRATA_VERSION" ]]; then echo "Strata $v is installed, this needs $STRATA_VERSION"
-  fi
-}
+# Strata is the user's install (README.md#strata), any version: the installed one, empty when there is none.
+strata_version() { "$STRATA_BIN" --version 2>/dev/null | grep -o '[0-9][0-9.]*' | head -1 || true; }
 # One line per configuration for MemTotal $1, numbered: what it holds in RAM, its role, whether it runs here.
 print_ramp() {
-  local c i=0 ram need full rec note strata; rec="$(recommended_config "$1")" strata="$(strata_missing)"
+  local c i=0 ram need full rec note strata; rec="$(recommended_config "$1")" strata="$(strata_version)"
   for c in $(ramp_configs); do
     i=$((i + 1)) ram="$(config_var "$c" MODEL_RAM_MB)" need="$(ram_needed_mb "$c")"
     full="$(config_var "$c" MODEL_RAM_FULL_MB)"
     if [[ " $(config_var "$c" MODEL_BACKENDS) " != *" $BACKEND "* ]]; then note="not measured on $BACKEND"
     elif (($1 < need)); then note="needs ~$((need / 1024)) GB of RAM in total"
-    elif [[ "$(config_var "$c" ENGINE)" == strata && -n "$strata" ]]; then note="needs Strata $STRATA_VERSION, yours to install"
+    elif [[ "$(config_var "$c" ENGINE)" == strata && -z "$strata" ]]; then note="needs Strata, yours to install"
     elif [[ "$c" == "$rec" ]]; then note="runs here - recommended"
     elif ((full > 0 && $1 < full)); then note="runs here, slower: full speed from ~$((full / 1024)) GB free"
     else note="runs here"

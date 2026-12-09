@@ -21,8 +21,8 @@ on 2026-10-03, T-047):
 
 ## New architectures
 
-A model no shipped tree runs gets its own `models/NAME.env` (the tree: `LLAMA_REPO`, `LLAMA_COMMIT`,
-`LLAMA_DIR`, `PATCH_DIR`, mainline by default), a configuration in `configs/`, and no installer
+A model no shipped tree runs gets its own `models/NAME.env` (the tree: `LLAMA_SOURCE`, and
+`PATCH_DIR` and `PATCH_BASE` for a patch, [`setup.md`](setup.md#engines)), a configuration in `configs/`, and no installer
 entry: `MODEL_SUPPORT` defaults to `unsupported`, so `install.sh` and preflight leave it out, and
 `las list` marks it. The procedure is the private fork's `bench-add-model` skill.
 

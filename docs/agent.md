@@ -306,6 +306,22 @@ session does.
 - **Cancel.** SIGINT to a harness's process group mid-generation: it aborts its request (the server
   logs `cancel task`), the server keeps running and answers the next one.
 
+### Monitor
+
+`scripts/monitor.py` watches a running llama-server the way `strata monitor` watches Strata, from
+the repo (`scripts/monitor.py --config CONFIG`, or `--url URL`; without either the environment's
+`SERVER_URL`, else the default configuration's). Once a second (`--interval`) it reads `/health`,
+`/props` (alias, window, build), `/slots` (each slot busy or idle, the prefill as a bar where the
+build reports `n_prompt_tokens_processed`, tokens decoded and their live rate, speculative) and
+`nvidia-smi` (absent on Vulkan, which it says), with a short history of generation tok/s and VRAM;
+`q` quits. Prompt and generation tok/s from the `/metrics` counters, and the KV cache use where the
+build exports it, need the server started with `--metrics`: `las serve CONFIG -- --metrics`, which
+it hints at while `/metrics` answers 501. llama-server moves those counters at the end of a
+prefill and of a request, so mid-request the per-slot rate from `/slots` is the live one. It changes nothing on the
+server and keeps polling while none answers. `--once` prints a single plain-text frame and exits 0,
+for scripts. It is not `las monitor` because `bin/las` is part of every bench setup key: wiring it
+there invalidates the recorded results.
+
 ### A server on another machine
 
 `LISTEN_HOST` is what the engine binds to, `SERVER_HOST` what the client side - `las check`,
@@ -339,8 +355,9 @@ Its GGUF, pack and engine flags are Strata's own, so only the harness config is 
 
 `scripts/strata_config.py` serves a copy of that run config with the configuration's alias, host
 and port, no API key and `fit_max_tokens` on (pi asks for 32 000 tokens whatever room is left, and
-gets a 400 without it). It refuses when the installed Strata is not `STRATA_VERSION` - the pin
-moves only with a new measurement - or the run config's `--max-context` is not `CTX`.
+gets a 400 without it). It refuses without Strata or when the run config's `--max-context` is not
+`CTX`. Any installed version runs; the bench records it with every result and keys them by it
+([`setup.md`](setup.md#engines)).
 `STRATA_OVERRIDES`, a JSON object, puts keys of the run config back (`"env"` merged). `las serve`
 keeps the approximations Strata ships with on: the route tail skip, `answer_room`,
 `tool_call_recovery`, `repeat_stop_tokens`, the reasoning recoveries. A measurement turns them off

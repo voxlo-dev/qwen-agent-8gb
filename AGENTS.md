@@ -21,23 +21,25 @@ incomplete, and a change that contradicts one needs a new measurement, not an ar
 
 | Path | Role |
 | --- | --- |
-| `config.env` | **Single source of truth.** Every setting, with `: "${VAR:=default}"` so an environment variable always wins. Resolves `CONFIG` (environment, else `$LAS_HOME/default.env`, else `qwen36-35b`), sources `configs/$CONFIG.env` (or `$CONFIG_FILE`), then `models/$MODEL.env`, then its defaults |
+| `config.env` | **Single source of truth.** Every setting, with `: "${VAR:=default}"` so an environment variable always wins. Resolves `CONFIG` (environment, else `$LAS_HOME/default.env`, else `qwen4-35b`), sources `configs/$CONFIG.env` (or `$CONFIG_FILE`), then `models/$MODEL.env`, then `models/trees/$LLAMA_SOURCE.env`, then its defaults |
 | `configs/*.env` | One **configuration** each: `MODEL=`, the window and budget (`CTX`, `BUDGET`, `MAX_TOKENS`, `RESERVE_TOKENS`, `KEEP_RECENT_TOKENS`; for the MoE `CPU_MOE`, `UB`), `ENGINE=llama\|strata\|studio`, anything else a variant changes. Self-contained: a variant repeats the base values. `{model}` is the card driving no display, `{model}-display` one that does, `-vulkan` the AMD path. `las` and the harness writers resolve a name here |
-| `models/{bonsai,qwen36-35b,qwen38-flash,lfm25-24b}.env` | Per `MODEL`: `MODEL_SUPPORT` (`supported` or `unsupported`, only a supported one's configurations join the ramp), the GGUF pin, the llama.cpp tree that runs it (`LLAMA_*`, `PATCH_DIR`), `CHAT_TEMPLATE` (a file under `templates/`), KV types, sampling, `EFFORT`, `SPEC_TYPE`, the vision projector (`MMPROJ_*`), a drafter shipped as its own GGUF (`DRAFT_*`), what preflight checks (`MODEL_DISK_MB`, `MODEL_RAM_MB`, backends) and how the ramp shows it (`MODEL_TITLE`, `MODEL_ROLE`, a configuration may set its own); `SERVER_ARGS` for flags no setting covers. No window or budget |
-| `models/trees/unsloth.env` | Unsloth's llama.cpp pin, sourced by both Qwen model files on CUDA since they share its build dir. Not a model: nothing reads `models/trees/` as one |
+| `models/{bonsai,qwen4-35b,inkling2,qwen36-35b,qwen38-flash,lfm25-24b}.env` | Per `MODEL`: `MODEL_SUPPORT` (`supported` or `unsupported`, only a supported one's configurations join the ramp), the GGUF pin, the llama.cpp source that runs it (`LLAMA_SOURCE`; `PATCH_DIR` and `PATCH_BASE` where it needs patches), `CHAT_TEMPLATE` (a file under `templates/`), KV types, sampling, `EFFORT`, `SPEC_TYPE`, the vision projector (`MMPROJ_*`), a drafter shipped as its own GGUF (`DRAFT_*`), what preflight checks (`MODEL_DISK_MB`, `MODEL_RAM_MB`, backends) and how the ramp shows it (`MODEL_TITLE`, `MODEL_ROLE`, a configuration may set its own); `SERVER_ARGS` for flags no setting covers. No window or budget |
+| `models/trees/{unsloth,mainline,prism}.env` | One per llama.cpp source a model names with `LLAMA_SOURCE`: its repository, its release tags and the release assets `build` takes. No version: every source runs its latest release ([`docs/setup.md`](docs/setup.md#engines)). Not a model: nothing reads `models/trees/` as one |
 | `templates/` | Chat template files a model file names with `CHAT_TEMPLATE`, passed as `--chat-template-file` and part of the fit and setup keys. Empty until a model's own template fails `las check` |
 | `install.sh` | Step runner: `deps build model link`, all of them by default. Without `CONFIG` and `default.env` it asks for a configuration of the ramp by the RAM (on a terminal) and records it in `$LAS_HOME/default.env`; then runs `preflight`. A Strata configuration runs `link` only: Strata is the user's install. `link` links only `las` and removes the old `qwen-*`/`kolibri*` links that point into the clone |
 | `scripts/preflight.sh` | Gates a run before it spends time: disk, RAM and the configurations of the ramp it allows, Strata for a Strata configuration, driver, VRAM, Node, port. Reports every item, exits once. `SKIP_PREFLIGHT=1` bypasses it |
 | `scripts/lib.sh` | Sourced first by every step; sources `config.env` and defines `log`/`warn`/`die`/`has`, and the ramp by RAM that `install.sh` and preflight share (`print_ramp`, `recommended_config`), the configurations `RAMP` and `RAMP_ALSO` in `config.env` name |
-| `scripts/{deps,build,model}.sh` | One install step each, individually re-runnable and idempotent. `deps` and `build` branch on `BACKEND` (`cuda`, `vulkan`); `build` fetches a git commit, or a checksummed release tarball (`LLAMA_TARBALL`) where the commit is not fetchable (Unsloth's tree) |
+| `scripts/{deps,build,model}.sh` | One install step each, individually re-runnable and idempotent. `deps` and `build` branch on `BACKEND` (`cuda`, `vulkan`); `build` installs the latest release of the model's source into `$LAS_HOME/engines/`: the release's binaries, or without them for a model with patches its source built with them, and records what it installed in `build/.las-build`. `install.sh update` moves every install to its latest release |
+| `scripts/engine_release.py` | Resolves a source's newest release (or a named one) and the asset `build` fetches, from GitHub's release API with the digest it states, stdlib only |
 | `bin/las` | The launcher, the only command. `serve [--print] [CONFIG] [-- args]` starts the configuration in the foreground on its `ENGINE`; `list`; `check CONFIG` (the tool-call round-trip, `scripts/check_tools.py`); `harness pi\|opencode CONFIG [--dir DIR]`; `launch pi\|opencode [CONFIG] [-- args]` (that config, the server in the background unless it runs, the harness from `PATH`, the server stopped by the last session). Without a configuration named or recorded, `serve` and `launch` take the ramp's pick for the RAM. Starts nothing it was not asked to start and installs no harness |
 | `scripts/server-flags.sh` | The llama-server flags and environment of the selected configuration, sourced by `las serve`. Long spellings only: Unsloth Studio's parser misreads short clusters |
 | `scripts/strata_config.py` | Prepares a Strata run config (`prepare(cfg, out, exact)`, `overrides(cfg)`) for `las serve` (approximations on, as Strata ships them) and for a measurement (`exact=True`, approximations off) |
 | `scripts/check_tools.py` | The `las check` round-trip against `SERVER_URL`, stdlib only; a failure names the step (request, tool_calls, arguments, result, answer) |
+| `scripts/monitor.py` | A terminal dashboard of a running llama-server, the counterpart of `strata monitor`, stdlib only: `/health`, `/props`, each slot of `/slots` (prefill progress, tokens decoded), tok/s from the `/metrics` counters (the server started with `-- --metrics`), the GPU from `nvidia-smi`. `--url`, else `--config`'s `SERVER_URL`, else the environment's; `--once` prints one frame. Read-only |
 | `harness/{pi,opencode}.py` | Write a harness's config for a configuration: pi's `models.json`, `settings.json` with the compaction budget, `AGENTS.md`, pi-bg-bash; opencode's `opencode.json`. Used by `las harness`. Neither installs the harness |
 | `harness/pi/AGENTS.md` | The agent prompt `harness/pi.py` copies into pi's config dir. **Not this file** |
-| `patches/{backend}/*.patch` | Applied by `build` to the fork at `LLAMA_COMMIT`, in name order, for that backend only, and only for a model whose `PATCH_DIR` names them (Bonsai). Today: the PTQ1_0 Vulkan `mul_mm` loader, +35 % on prompts, until upstream takes it |
-| `patches/unsloth/*.patch` | Applied the same way to Unsloth's tree (`models/trees/unsloth.env`), so both Qwen models build with it: Qwen3.8-Flash's sparse attention at decode attends over the selected cells instead of the whole cache |
+| `patches/{backend}/*.patch` | Applied by `build` to the Prism fork's source, in name order, for that backend only, and only for a model whose `PATCH_DIR` names them (Bonsai). Today: the PTQ1_0 Vulkan `mul_mm` loader, +35 % on prompts, until upstream takes it |
+| `patches/qwen38-flash/` | Applied the same way to Unsloth's tree for Qwen3.8-Flash only: its sparse attention at decode attends over the selected cells instead of the whole cache |
 | `test/smoke/las.sh` | `las list`, `las serve --print` for each engine, an environment value beating the configuration, both harness writers into a temp dir. Runs in the sandbox |
 
 ## Four things that bite
@@ -54,10 +56,13 @@ together. Getting them wrong makes pi compact on every single turn, or lets it a
 than the window holds. Never change one alone; the constraints are in
 [`docs/agent.md`](docs/agent.md#context-budget).
 
-**Pins are deliberate.** `LLAMA_COMMIT`, `MODEL_REV` and `MODEL_SHA256` exist per model: Bonsai
-needs a fork mainline llama.cpp has not absorbed, Qwen Unsloth's tree (a source tarball, checksummed) whose MTP drafting and sparse attention were measured, mainline on Vulkan. `PI_VERSION` pins the compaction code the budget
-was measured against. Moving any of them means re-testing load and speed, checking that `patches/`
-still applies (`build` refuses when it does not), and for `PI_VERSION` re-checking the budget.
+**Engines float, the rest is pinned.** llama.cpp and Strata run their latest release, one install
+per source (`LLAMA_SOURCE`: Unsloth's tree, mainline, Prism's fork for Bonsai), updated by
+`./install.sh update` ([`docs/setup.md`](docs/setup.md#engines)). A model with patches builds the
+latest release its patches apply to and stays where the release refuses them: rebasing the patch is
+what moves it. `MODEL_REV` and `MODEL_SHA256` stay pinned per model, and `PI_VERSION` pins the
+compaction code the budget was measured against: moving one means re-testing load and speed, for
+`PI_VERSION` re-checking the budget.
 
 **Nothing is installed into the repo, and nothing into the user's own tools.** Build output, the
 model and the harness configs live outside it. No global npm package, no harness installed by us,
@@ -66,7 +71,7 @@ nothing under `~/.pi` or in a user's opencode config unless `--dir` points there
 ## Working on it
 
 ```bash
-./install.sh                       # everything; FORCE=1 ./install.sh build rebuilds
+./install.sh                       # everything; ./install.sh update moves every engine to its latest release
 BACKEND=vulkan ./install.sh build  # the AMD path, patches and all
 CONFIG=bonsai ./install.sh         # another configuration next to it: its tree, its GGUF
 las serve                          # the default configuration, in the foreground

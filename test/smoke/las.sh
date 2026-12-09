@@ -7,7 +7,7 @@
 # configuration over model file over defaults, and the recorded default configuration over the
 # ramp's pick for this RAM); `las harness pi|opencode` write their configs with the configuration's
 # window and URL; `las check` passes against a fake OpenAI-compatible server and names the failing
-# step when it answers no tool call; `las launch` reuses that server for a stub harness and refuses
+# step when it answers no tool call; scripts/monitor.py --once says there is no server and exits 0; `las launch` reuses that server for a stub harness and refuses
 # one of another configuration; an unknown configuration is refused. Writes only to a temp dir.
 source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/lib.sh"
 
@@ -56,7 +56,7 @@ out="$(CHAT_TEMPLATE=models/qwen36-35b.env "$las" serve --print qwen36-35b)" || 
 
 # The ramp: one recommendation per RAM step, RAMP_ALSO offered but never recommended.
 ramp="$(bash -c 'source "$1/scripts/lib.sh"; for t in 15700 31000 63000; do recommended_config $t; done' _ "$ROOT" | tr '\n' ' ')"
-[[ "$ramp" == "lfm25-24b qwen36-35b qwen38-flash-gsq-iq3xxs-strata " ]] || fail "ramp recommends: $ramp"
+[[ "$ramp" == "inkling2-sq10-strata qwen4-35b qwen38-flash-gsq-iq3xxs-strata " ]] || fail "ramp recommends: $ramp"
 n="$(bash -c 'source "$1/scripts/lib.sh"; echo $RAMP $RAMP_ALSO | wc -w' _ "$ROOT")"
 [[ "$(bash -c 'source "$1/scripts/lib.sh"; ramp_configs | wc -l' _ "$ROOT")" == "$n" ]] \
   || fail "the ramp does not list all $n configurations of RAMP and RAMP_ALSO"
@@ -203,6 +203,11 @@ PORT="$port" "$las" check qwen36-35b >"$work/check.out" 2>&1 && fail "las check 
 grep -q "step 'tool_calls'" "$work/check.out" || fail "las check did not name the failing step: $(cat "$work/check.out")"
 kill "${fake_pid:-}"
 PORT="$port" "$las" check qwen36-35b >/dev/null 2>&1 && fail "las check passed against a dead server"
+# The monitor against no server: one frame saying so, exit 0; an unknown configuration refused.
+out="$(PORT="$port" python3 "$ROOT/scripts/monitor.py" --config qwen36-35b --once --interval 0.1 2>&1)" \
+  || fail "monitor --once failed against no server: $out"
+[[ "$out" == *"no server at http://127.0.0.1:$port"* ]] || fail "monitor did not say there is no server: $out"
+python3 "$ROOT/scripts/monitor.py" --config no-such-config --once >/dev/null 2>&1 && fail "monitor accepted an unknown configuration"
 "$las" check >/dev/null 2>&1 && fail "las check without a configuration was accepted"
 
 # Without a name and without default.env, the ramp's pick for this machine's RAM; a recorded
